@@ -1,0 +1,55 @@
+name: unzip
+
+on:
+  push:
+    paths: ["**.zip", "**.ZIP"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: unzip
+
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extract zip files
+        run: |
+          python3 -I - <<'PY'
+          import pathlib, zipfile
+
+          KEEP_OUT = {".git", ".github", ".env", "data", "__pycache__"}
+          zips = [p for p in pathlib.Path(".").rglob("*")
+                  if p.suffix.lower() == ".zip" and p.is_file() and ".git" not in p.parts]
+          for path in sorted(zips, key=lambda p: p.stat().st_mtime):
+              with zipfile.ZipFile(path) as z:
+                  files = [i for i in z.infolist() if not i.is_dir()]
+                  tops = {i.filename.split("/")[0] for i in files}
+                  # اگر کل پروژه داخل یک پوشهٔ اضافه باشد، آن پوشه حذف می‌شود
+                  wrap = ""
+                  if len(tops) == 1 and f"{min(tops)}/requirements.txt" in z.namelist():
+                      wrap = min(tops) + "/"
+                  for info in files:
+                      name = info.filename.removeprefix(wrap)
+                      parts = pathlib.PurePosixPath(name).parts
+                      if (not parts or name.startswith("/") or ".." in parts or KEEP_OUT & set(parts)
+                              or name.endswith((".session", ".db", ".pyc"))):
+                          print("skip", name)
+                          continue
+                      target = path.parent.joinpath(*parts)
+                      target.parent.mkdir(parents=True, exist_ok=True)
+                      target.write_bytes(z.read(info))
+              path.unlink()
+              print("done", path)
+          PY
+
+      - name: Commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet || git commit -m "unzip uploaded files"
+          git push
